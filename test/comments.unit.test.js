@@ -307,3 +307,143 @@ test("comments.post alias works identically to comments.create", async () => {
   );
   assert.equal(mentionNodes.length, 1);
 });
+
+test("buildCommentData keeps a leading 🤖 or agent-identity line alone on line 1 when mentions are passed", () => {
+  const mentions = [
+    { userId: "11111111-1111-1111-1111-111111111111", label: "Quan, Tran Le" },
+  ];
+
+  // Single newline after 🤖 -> mention is inserted on line 2 right after <br>
+  const inlineDoc = buildCommentData("🤖\nCập nhật mục 9.\nDòng 2.", mentions);
+  assert.equal(inlineDoc.content.length, 1);
+  const inline = inlineDoc.content[0].content;
+  assert.deepEqual(inline[0], { type: "text", text: "🤖" });
+  assert.deepEqual(inline[1], { type: "br" });
+  assert.equal(inline[2].type, "mention");
+  assert.equal(inline[2].attrs.modelId, "11111111-1111-1111-1111-111111111111");
+  assert.deepEqual(inline[3], { type: "text", text: " " });
+  assert.deepEqual(inline[4], { type: "text", text: "Cập nhật mục 9." });
+  assert.deepEqual(inline[5], { type: "br" });
+  assert.deepEqual(inline[6], { type: "text", text: "Dòng 2." });
+
+  // Blank line after 🤖 -> 🤖 stays alone in paragraph 0, mention prepends to paragraph 1
+  const splitDoc = buildCommentData("🤖\n\nCập nhật mục 9.", mentions);
+  assert.equal(splitDoc.content.length, 2);
+  assert.deepEqual(splitDoc.content[0].content, [{ type: "text", text: "🤖" }]);
+  assert.equal(splitDoc.content[1].content[0].type, "mention");
+  assert.deepEqual(splitDoc.content[1].content[1], { type: "text", text: " " });
+  assert.deepEqual(splitDoc.content[1].content[2], { type: "text", text: "Cập nhật mục 9." });
+
+  // Delegate identity line -> stays alone on line 1
+  const delegateDoc = buildCommentData("[Bởi Agent - thay mặt Khang Le]\nKiểm tra lại.", mentions);
+  assert.deepEqual(delegateDoc.content[0].content[0], { type: "text", text: "[Bởi Agent - thay mặt Khang Le]" });
+  assert.deepEqual(delegateDoc.content[0].content[1], { type: "br" });
+  assert.equal(delegateDoc.content[0].content[2].type, "mention");
+
+  // Header only (with or without trailing newline) + mentions -> line 2 without dangling space
+  for (const input of ["🤖", "🤖\n"]) {
+    const headerOnlyDoc = buildCommentData(input, mentions);
+    assert.equal(headerOnlyDoc.content[0].content.length, 3, JSON.stringify(input));
+    assert.deepEqual(headerOnlyDoc.content[0].content[0], { type: "text", text: "🤖" });
+    assert.deepEqual(headerOnlyDoc.content[0].content[1], { type: "br" });
+    assert.equal(headerOnlyDoc.content[0].content[2].type, "mention");
+  }
+
+  // NFD-decomposed delegate header still stays alone on line 1
+  const nfdHeader = "[Bởi Agent - thay mặt Khang Le]".normalize("NFD");
+  const nfdDoc = buildCommentData(`${nfdHeader}\nKiểm tra lại.`, mentions);
+  assert.deepEqual(nfdDoc.content[0].content[0], { type: "text", text: nfdHeader });
+  assert.deepEqual(nfdDoc.content[0].content[1], { type: "br" });
+  assert.equal(nfdDoc.content[0].content[2].type, "mention");
+});
+
+test("comments.post with leading 🤖 line and mentions places @-mention on line 2", async () => {
+  const { ctx, calls } = makeCommentCtx();
+  await invokeTool(ctx, "comments.post", {
+    documentId: "doc-1",
+    text: "🤖\nNhờ cập nhật PRD.",
+    mentions: ["alice@example.com"],
+    performAction: true,
+  });
+  const createCall = calls.find((c) => c.method === "comments.create");
+  const firstInline = createCall.body.data.content[0].content;
+  assert.deepEqual(firstInline[0], { type: "text", text: "🤖" });
+  assert.deepEqual(firstInline[1], { type: "br" });
+  assert.equal(firstInline[2].type, "mention");
+  assert.equal(firstInline[2].attrs.modelId, "22222222-2222-2222-2222-222222222222");
+  assert.deepEqual(firstInline[3], { type: "text", text: " " });
+  assert.deepEqual(firstInline[4], { type: "text", text: "Nhờ cập nhật PRD." });
+});
+
+test("comments.create with explicit data doc preserves leading 🤖 line across block shapes", async () => {
+  // 1. Header + <br> + body in same paragraph
+  {
+    const { ctx, calls } = makeCommentCtx();
+    await invokeTool(ctx, "comments.create", {
+      documentId: "doc-1",
+      data: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "🤖" },
+              { type: "br" },
+              { type: "text", text: "Đã cập nhật." },
+            ],
+          },
+        ],
+      },
+      mentions: ["alice@example.com"],
+      performAction: true,
+    });
+    const firstInline = calls.find((c) => c.method === "comments.create").body.data.content[0].content;
+    assert.deepEqual(firstInline[0], { type: "text", text: "🤖" });
+    assert.deepEqual(firstInline[1], { type: "br" });
+    assert.equal(firstInline[2].type, "mention");
+    assert.deepEqual(firstInline[4], { type: "text", text: "Đã cập nhật." });
+  }
+
+  // 2. Header-only doc -> appends <br> + mention with no dangling trailing space
+  {
+    const { ctx, calls } = makeCommentCtx();
+    await invokeTool(ctx, "comments.create", {
+      documentId: "doc-1",
+      data: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: "🤖" }] }],
+      },
+      mentions: ["alice@example.com"],
+      performAction: true,
+    });
+    const firstInline = calls.find((c) => c.method === "comments.create").body.data.content[0].content;
+    assert.equal(firstInline.length, 3);
+    assert.deepEqual(firstInline[0], { type: "text", text: "🤖" });
+    assert.deepEqual(firstInline[1], { type: "br" });
+    assert.equal(firstInline[2].type, "mention");
+  }
+
+  // 3. Header paragraph followed by a non-paragraph block -> inserts mention paragraph right below header
+  {
+    const { ctx, calls } = makeCommentCtx();
+    await invokeTool(ctx, "comments.create", {
+      documentId: "doc-1",
+      data: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "🤖" }] },
+          { type: "code_block", content: [{ type: "text", text: "GET /v1/search" }] },
+        ],
+      },
+      mentions: ["alice@example.com"],
+      performAction: true,
+    });
+    const blocks = calls.find((c) => c.method === "comments.create").body.data.content;
+    assert.equal(blocks.length, 3);
+    assert.deepEqual(blocks[0].content, [{ type: "text", text: "🤖" }]);
+    assert.equal(blocks[1].type, "paragraph");
+    assert.equal(blocks[1].content.length, 1);
+    assert.equal(blocks[1].content[0].type, "mention");
+    assert.equal(blocks[2].type, "code_block");
+  }
+});

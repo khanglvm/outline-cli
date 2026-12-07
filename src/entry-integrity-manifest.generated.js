@@ -3,8 +3,8 @@ export const ENTRY_INTEGRITY_MANIFEST = Object.freeze({
   version: 1,
   algorithm: "sha256",
   signatureAlgorithm: "sha256-salted-manifest-v1",
-  signature: "473207690cbe47a499645410613964b4fe7a71061f7c032fdfec72c06c4b3145",
-  generatedAt: "2026-10-14T00:35:21.457Z",
+  signature: "e292c2a20479ebff0e537681cddabb814196d6883e77962943d00b46371bae1f",
+  generatedAt: "2026-12-07T11:39:31.346Z",
   files: [
   {
     "path": "src/action-gate.js",
@@ -56,11 +56,11 @@ export const ENTRY_INTEGRITY_MANIFEST = Object.freeze({
   },
   {
     "path": "src/tools.extended.js",
-    "sha256": "cb25d43a57068b84b3d13de50db3149b2e3a0d3036f1ee6c7aaba20e6caccdae"
+    "sha256": "16cfcb9511c14c2eed1ee6fa3bc8440b41d2e4ac69151d4d145feb5bea532d8d"
   },
   {
     "path": "src/tools.js",
-    "sha256": "8fed4d1f1c5e83b4a0e9136d2041b60262e4706426bd8c1c7751cc14dafac41c"
+    "sha256": "ffa0f5fd7e916abb92bba62ecc11f4c50f428505b431a660362c5fef4cd2003b"
   },
   {
     "path": "src/tools.mutation.js",

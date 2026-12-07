@@ -1071,9 +1071,29 @@ function splitCommentParagraphs(text) {
   return paragraphs;
 }
 
+// Standalone identity header line (e.g. 🤖 or [Bởi Agent - thay mặt ...]) that
+// must remain alone on line 1 when prepending resolved @-mentions.
+const LEADING_COMMENT_HEADER = /^(?:🤖\uFE0F?|\[Bởi Agent - thay mặt [^\]]+\])$/iu;
+
+function isLeadingCommentHeaderLine(line) {
+  return LEADING_COMMENT_HEADER.test(String(line || "").normalize("NFC").trim());
+}
+
+function buildMentionInlineNodes(mentionNodes, trailingSpace) {
+  const inline = [];
+  mentionNodes.forEach((node, index) => {
+    inline.push(node);
+    if (trailingSpace || index < mentionNodes.length - 1) {
+      inline.push(commentTextNode(" "));
+    }
+  });
+  return inline;
+}
+
 // Build the ProseMirror `data` doc for a comment from text + resolved mentions.
 // Resolved mentions (each { userId, label }) are inserted at the very start of
-// the first paragraph, followed by a space, then the text.
+// the first body line (after a standalone leading identity header such as 🤖),
+// followed by a space, then the text.
 function buildCommentData(text, resolvedMentions = []) {
   const paragraphs = splitCommentParagraphs(text);
   const mentionNodes = resolvedMentions.map((mention) => commentMentionNode(mention));
@@ -1083,35 +1103,51 @@ function buildCommentData(text, resolvedMentions = []) {
     content.push({ type: "paragraph" });
   }
 
+  const firstParagraph = paragraphs[0] || [];
+  const hasLeadingHeader = firstParagraph.length > 0 && isLeadingCommentHeaderLine(firstParagraph[0]);
+  const headerIsOwnParagraph = hasLeadingHeader && firstParagraph.length === 1;
+  const mentionTargetParagraph = headerIsOwnParagraph && paragraphs.length > 1 ? 1 : 0;
+
   paragraphs.forEach((lines, paragraphIndex) => {
     const inline = [];
-    if (paragraphIndex === 0 && mentionNodes.length > 0) {
-      mentionNodes.forEach((node) => {
-        inline.push(node);
-        inline.push(commentTextNode(" "));
+    const prependMentionsHere = mentionNodes.length > 0 && paragraphIndex === mentionTargetParagraph;
+
+    if (prependMentionsHere && paragraphIndex === 0 && hasLeadingHeader) {
+      const bodyLines = lines.slice(1);
+      const hasBody = bodyLines.some((line) => line.length > 0);
+      inline.push(commentTextNode(lines[0]));
+      inline.push({ type: "br" });
+      inline.push(...buildMentionInlineNodes(mentionNodes, hasBody));
+      if (hasBody) {
+        bodyLines.forEach((line, offset) => {
+          if (offset > 0) {
+            inline.push({ type: "br" });
+          }
+          if (line.length > 0) {
+            inline.push(commentTextNode(line));
+          }
+        });
+      }
+    } else {
+      if (prependMentionsHere) {
+        const hasBody = lines.some((line) => line.length > 0);
+        inline.push(...buildMentionInlineNodes(mentionNodes, hasBody));
+      }
+      lines.forEach((line, lineIndex) => {
+        if (lineIndex > 0) {
+          inline.push({ type: "br" });
+        }
+        if (line.length > 0) {
+          inline.push(commentTextNode(line));
+        }
       });
     }
-    lines.forEach((line, lineIndex) => {
-      if (lineIndex > 0) {
-        inline.push({ type: "br" });
-      }
-      if (line.length > 0) {
-        inline.push(commentTextNode(line));
-      }
-    });
     content.push(inline.length > 0 ? { type: "paragraph", content: inline } : { type: "paragraph" });
   });
 
   // Mentions with no text body at all: emit a single paragraph holding them.
   if (paragraphs.length === 0 && mentionNodes.length > 0) {
-    const inline = [];
-    mentionNodes.forEach((node, index) => {
-      inline.push(node);
-      if (index < mentionNodes.length - 1) {
-        inline.push(commentTextNode(" "));
-      }
-    });
-    content.push({ type: "paragraph", content: inline });
+    content.push({ type: "paragraph", content: buildMentionInlineNodes(mentionNodes, false) });
   }
 
   return { type: "doc", content };
@@ -1332,20 +1368,56 @@ async function prepareCommentBody(ctx, def, args, bodyArgs) {
   }
 
   // If the caller gave an explicit data doc AND mentions, prepend mention nodes
-  // to its first paragraph; otherwise build from text.
+  // to its first body line (keeping a standalone leading identity header such as
+  // 🤖 alone on line 1); otherwise build from text.
   if (hasExplicitData && resolvedMentions.length > 0) {
     const doc = bodyArgs.data;
-    const mentionNodes = resolvedMentions.flatMap((mention) => [
-      commentMentionNode(mention),
-      commentTextNode(" "),
-    ]);
-    const firstParagraph = Array.isArray(doc?.content)
-      ? doc.content.find((node) => node?.type === "paragraph")
-      : null;
-    if (firstParagraph) {
-      firstParagraph.content = [...mentionNodes, ...(firstParagraph.content || [])];
-    } else if (doc && Array.isArray(doc.content)) {
-      doc.content.unshift({ type: "paragraph", content: mentionNodes });
+    const rawMentionNodes = resolvedMentions.map((mention) => commentMentionNode(mention));
+    if (doc && Array.isArray(doc.content)) {
+      const firstBlock = doc.content[0];
+      if (firstBlock?.type === "paragraph") {
+        const firstContent = Array.isArray(firstBlock.content) ? firstBlock.content : [];
+        const firstNode = firstContent[0];
+        const hasHeaderNode = firstNode?.type === "text" && isLeadingCommentHeaderLine(firstNode.text);
+        if (hasHeaderNode && firstContent[1]?.type === "br") {
+          const rest = firstContent.slice(2);
+          firstBlock.content = [
+            ...firstContent.slice(0, 2),
+            ...buildMentionInlineNodes(rawMentionNodes, rest.length > 0),
+            ...rest,
+          ];
+        } else if (hasHeaderNode && firstContent.length === 1) {
+          const secondBlock = doc.content[1];
+          if (secondBlock?.type === "paragraph") {
+            const secondContent = Array.isArray(secondBlock.content) ? secondBlock.content : [];
+            secondBlock.content = [
+              ...buildMentionInlineNodes(rawMentionNodes, secondContent.length > 0),
+              ...secondContent,
+            ];
+          } else if (doc.content.length === 1) {
+            firstBlock.content = [
+              ...firstContent,
+              { type: "br" },
+              ...buildMentionInlineNodes(rawMentionNodes, false),
+            ];
+          } else {
+            doc.content.splice(1, 0, {
+              type: "paragraph",
+              content: buildMentionInlineNodes(rawMentionNodes, false),
+            });
+          }
+        } else {
+          firstBlock.content = [
+            ...buildMentionInlineNodes(rawMentionNodes, firstContent.length > 0),
+            ...firstContent,
+          ];
+        }
+      } else {
+        doc.content.unshift({
+          type: "paragraph",
+          content: buildMentionInlineNodes(rawMentionNodes, false),
+        });
+      }
     }
     bodyArgs.data = doc;
   } else if (!hasExplicitData) {
